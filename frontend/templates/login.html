@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Login | SmartLabExam{% endblock %}
+{% block public_content %}
+<div class="login-wrap"><section class="welcome">
+<div class="brand light">⚗ SmartLabExam</div><div class="eyebrow light-text">SMART LABORATORY MANAGEMENT</div>
+<h1>Welcome to<br><span>SmartLabExam</span></h1>
+<p>An IoT-enabled secure framework for blind laboratory question selection and program allocation.</p>
+<div class="feature-tags"><span>✓ Fair allocation</span><span>✓ Secure process</span><span>✓ Smart automation</span></div>
+<div class="decor">⌁　⚗　⌁</div></section>
+<section class="login-card"><h2>Login</h2><p class="muted">Choose your role and enter your credentials.</p>
+{% with messages=get_flashed_messages(with_categories=true) %}{% for category,message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}{% endwith %}
+<form method="post"><label>Login role</label><select name="role" required><option value="" disabled selected>Select your login role</option><option value="admin">Administrator</option><option value="faculty">Faculty</option></select>
+<label>Username</label><input name="username" required placeholder="Enter username">
+<label>Password</label><input type="password" name="password" required placeholder="Enter password">
+<button class="primary full">Login →</button></form>
+
+</section></div>{% endblock %}

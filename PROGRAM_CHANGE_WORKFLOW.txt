@@ -1,0 +1,11 @@
+CORRECTED PROGRAM CHANGE WORKFLOW
+
+1. Faculty clicks Change Program for a student.
+2. The old program is cleared from the student's row and stored as the previous program.
+3. Write-up marks are reset to 0 and the student appears as Waiting.
+4. The website does NOT allocate a replacement immediately.
+5. Press the ESP32 physical button (without RFID). The backend prioritizes the oldest pending reallocation request.
+6. It allocates a different eligible program in the faculty-selected range and clears the pending request.
+7. The existing ESP32 firmware displays the returned program number for its allocation popup duration.
+
+Note: The backend has been updated for this workflow. This package is a code update and has not been hardware-tested in your physical setup.

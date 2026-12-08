@@ -1,0 +1,16 @@
+{% extends "base.html" %}{% block title %}Admin Dashboard{% endblock %}
+{% block content %}
+<div class="heading"><div><h1>Dashboard</h1><p class="muted">Manage your laboratory examinations efficiently.</p></div><a class="primary" href="{{ url_for('create_exam') }}">＋ Create New Exam</a></div>
+<div class="stats">
+<div class="stat blue"><small>Total Examinations</small><strong>{{ stats.exams }}</strong></div>
+<div class="stat green"><small>Total Faculty</small><strong>{{ stats.faculty }}</strong></div>
+<div class="stat purple"><small>Total Programs</small><strong>{{ stats.programs }}</strong></div>
+<div class="stat orange"><small>Total Students</small><strong>{{ stats.students }}</strong></div>
+</div>
+<section class="panel"><div class="panel-head"><div><h2>Quick Actions</h2><p class="muted">Administration shortcuts</p></div></div>
+<div class="actions"><a class="primary" href="{{ url_for('create_exam') }}">＋ Create Exam</a><a class="secondary" href="{{ url_for('exams') }}">View Exams / Manage Exam Questions</a><a class="secondary" href="{{ url_for('manage_faculty') }}">Manage Faculty</a><a class="secondary" href="{{ url_for('students') }}">Manage Students</a></div></section>
+<section class="panel"><div class="panel-head"><h2>Recent Examinations</h2><a href="{{ url_for('exams') }}">View all →</a></div>
+{% if recent %}<div class="table-wrap"><table><tr><th>Examination</th><th>Subject</th><th>Date</th><th>Faculty</th><th>Status</th></tr>
+{% for e in recent %}<tr><td>{{ e.title }}</td><td>{{ e.subject }}</td><td>{{ e.exam_date }}</td><td>{{ e.faculty_name }}</td><td><span class="badge">{{ e.status }}</span></td></tr>{% endfor %}</table></div>
+{% else %}<p class="empty">No examinations created yet. Select Create Exam to add your first examination.</p>{% endif %}</section>
+{% endblock %}

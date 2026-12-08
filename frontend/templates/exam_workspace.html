@@ -1,0 +1,85 @@
+{% extends "base.html" %}{% block title %}Exam Workspace{% endblock %}
+{% block content %}{% set locked = exam.status == "Completed" %}<div class="heading"><div><h1>{{ exam.title }}</h1><p class="muted">{{ exam.subject }} · {{ exam.exam_date }} · {{ exam.department }} · Semester {{ exam.semester }} · Batch {{ exam.batch }} · Admin USN range: {{ exam.student_usn_start }}–{{ exam.student_usn_end }} · Students in range: {{ students|length }}</p></div><a class="primary" href="{{ url_for('results') }}">View My Results</a></div>
+{% if locked %}<div class="lock-banner">🔒 This examination was submitted{% if exam.submitted_at %} on {{ exam.submitted_at }}{% endif %} and is locked. <a href="{{ url_for('exam_report',exam_id=exam.id) }}"><b>Download report</b></a></div>{% endif %}
+<section class="panel top-gap"><h2>Exam Control</h2><p class="muted">Activate this examination for the ESP32. Only one examination is active on the physical device at a time.</p><form method="post" action="{{ url_for('start_exam',exam_id=exam.id) }}"><button class="primary btn-green" type="submit" {% if locked or not exam.program_start or exam.program_end < exam.program_start %}disabled{% endif %}>▶ Start Exam &amp; Connect Hardware</button></form></section>
+<section class="panel"><h2>Set Program Number Range</h2><p class="muted">This section is available only to the faculty member assigned to this examination.</p>
+<form method="post" action="{{ url_for('set_program_range',exam_id=exam.id) }}" class="inline"><label>Starting number</label><input type="number" name="program_start" min="1" value="{{ exam.program_start if exam.program_start >= 1 else '' }}" required><label>Ending number</label><input type="number" name="program_end" min="1" value="{{ exam.program_end if exam.program_end >= 1 else '' }}" required><button class="primary" {% if locked %}disabled{% endif %}>Save Range</button></form></section>
+{% if not locked %}<section class="panel top-gap next-card"><div class="panel-head"><div><h2>Hardware Button Allocation</h2>
+<p class="muted">The cursor marks the USN that receives the next program. Programs are allocated only when the student presses the ESP32 hardware button: the program shown on the hardware display is given to the cursor USN. Use Previous / Skip to move the cursor.</p></div></div>
+<div class="cursor-bar">
+<div class="next-usn">{% if cursor_student %}<small class="muted">Cursor at</small><br><strong id="cursor-usn">{{ cursor_student.usn }}</strong> <span id="cursor-name">{{ cursor_student.name }}</span>{% else %}<span class="muted">No students in this range.</span>{% endif %}</div>
+<div class="cursor-actions">
+<button type="button" class="secondary" id="btn-prev">← Previous USN</button>
+<button type="button" class="secondary" id="btn-skip">Skip USN →</button>
+
+</div></div></section>{% endif %}
+<section class="panel top-gap"><div class="panel-head"><div><h2>Student Allocation &amp; Marks</h2><p class="muted">The ESP32 push button requests the next student in USN order. A random unused program is selected only from P{{ exam.program_start if exam.program_start >= 1 else '—' }} to P{{ exam.program_end if exam.program_end >= 1 else '—' }} and returned to the device display. The same allocation appears in this table.</p></div></div>
+<div class="table-wrap"><table class="marks-table">
+<colgroup><col style="width:130px"><col><col style="width:130px"><col style="width:90px"><col style="width:100px"><col style="width:105px"><col style="width:105px"><col style="width:90px"><col style="width:120px"><col style="width:80px"><col style="width:90px"></colgroup>
+<thead><tr><th>USN</th><th>Student</th><th class="c">Allocated Program</th><th class="c">Viva /15</th><th class="c">Write-up /10</th><th class="c">Execution /15</th><th class="c">Record /10</th><th class="c">Total /50</th><th class="c">Attendance</th><th class="c">Save</th><th class="c">Change</th></tr></thead><tbody>
+{% for s in students %}{% set absent = s.attendance == 'Absent' %}<tr id="row-{{ s.usn }}" data-usn="{{ s.usn }}" class="{% if s.usn == cursor_usn %}cursor-row{% endif %}">
+<td class="usn-cell"><form id="marks-{{ s.id }}" method="post" action="{{ url_for('save_marks',exam_id=exam.id) }}"><input type="hidden" name="student_usn" value="{{ s.usn }}"></form>{{ s.usn }}</td>
+<td>{{ s.name }}</td>
+<td class="c prog-cell">{% if s.program_number %}<span class="badge">P{{ s.program_number }}</span>{% if s.program_question %}<div class="muted prog-question">{{ s.program_question }}</div>{% endif %}{% else %}<span class="muted">Waiting</span>{% endif %}</td>
+<td class="c"><input form="marks-{{ s.id }}" class="mk" data-k="viva" title="Viva /15" name="viva" type="number" min="0" max="15" value="{{ s.viva or 0 }}" {% if locked or absent %}readonly{% endif %}></td>
+<td class="c"><input form="marks-{{ s.id }}" class="mk" data-k="writeup" title="Write-up /10" name="writeup" type="number" min="0" max="10" value="{{ s.writeup or 0 }}" {% if locked or absent or s.writeup_locked %}readonly{% endif %}></td>
+<td class="c"><input form="marks-{{ s.id }}" class="mk" data-k="execution" title="Execution /15" name="execution" type="number" min="0" max="15" value="{{ s.execution or 0 }}" {% if locked or absent %}readonly{% endif %}></td>
+<td class="c"><input form="marks-{{ s.id }}" class="mk" data-k="record_marks" title="Record /10" name="record_marks" type="number" min="0" max="10" value="{{ s.record_marks or 0 }}" {% if locked or absent %}readonly{% endif %}></td>
+<td class="c"><b>{{ (s.viva or 0)+(s.writeup or 0)+(s.execution or 0)+(s.record_marks or 0) }}/50</b></td>
+<td class="c"><select form="marks-{{ s.id }}" class="att" name="attendance" {% if locked %}disabled{% endif %}><option value="Present" {% if not absent %}selected{% endif %}>Present</option><option value="Absent" {% if absent %}selected{% endif %}>Absent</option></select></td>
+<td class="c"><button form="marks-{{ s.id }}" class="tiny" type="submit" {% if locked %}disabled{% endif %}>Save</button></td>
+<td class="c"><form method="post" action="{{ url_for('change_program',exam_id=exam.id) }}" onsubmit="return confirm('Change this student’s program? The write-up mark will automatically become zero.');"><input type="hidden" name="student_usn" value="{{ s.usn }}"><button class="tiny secondary-btn" {% if locked or not s.program_number or exam.program_start < 1 or exam.program_end < exam.program_start %}disabled{% endif %}>Change</button></form></td></tr>
+{% else %}<tr><td colspan="11" class="empty">No students found for this exam's department, semester and batch. Check the Admin USN range.</td></tr>{% endfor %}</tbody></table></div>
+<p class="muted top-gap">Enter Viva, Write-up, Execution and Record marks (total 50) and press Save in that student's row. Selecting Absent sets all marks to 0, saves, and moves the cursor to the next USN. Changing a program resets that student's Write-up mark to 0 and permanently locks it for this exam.</p></section>
+{% if not locked %}<div id="program-modal" style="display:none;position:fixed;inset:0;background:rgba(10,20,40,.75);z-index:9999;align-items:center;justify-content:center;padding:24px"><div style="background:white;color:#123;padding:32px;border-radius:24px;max-width:760px;width:95%;box-shadow:0 20px 60px rgba(0,0,0,.3);text-align:center"><div style="font-size:16px;color:#667085">PROGRAM ALLOCATED</div><div id="modal-program" style="font-size:72px;font-weight:900;color:#245eea;margin:8px 0"></div><div id="modal-usn" style="font-size:22px;font-weight:700"></div><div id="modal-question" style="font-size:24px;line-height:1.5;margin:20px 0"></div><button type="button" class="primary" id="modal-close">Close</button></div></div>
+<section class="panel top-gap submit-panel"><h2>Submit Examination</h2><p class="muted">When every student has been allocated a program and marks are entered, submit the examination. It will be locked and moved to Completed Examinations, where the report can be downloaded.</p>
+<form method="post" action="{{ url_for('submit_exam',exam_id=exam.id) }}" onsubmit="return confirm('Submit this examination? Allocations and marks will be locked.')"><button class="primary btn-green">✔ Submit Examination</button></form></section>{% endif %}
+<section class="panel top-gap"><h2>Hardware allocation</h2><p class="muted">This exam is activated for the ESP32 hardware only when you click Start Exam & Connect Hardware in this workspace. The device fetches the active exam automatically; no fixed Exam ID is needed in its firmware. Starting another exam switches the hardware to that exam. Submitting this exam deactivates it.</p></section><script>
+document.addEventListener("DOMContentLoaded",()=>{
+  const EXAM={{ exam.id }}, LOCKED={{ 'true' if locked else 'false' }};
+  const rows=[...document.querySelectorAll("tr[data-usn]")];
+  let cursor={{ (cursor_usn or '')|tojson }};
+  const post=(body)=>fetch("{{ url_for('cursor_route',exam_id=exam.id) }}",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(body)}).then(r=>r.json());
+  function show(usn,focus){
+    cursor=usn;
+    rows.forEach(r=>r.classList.toggle("cursor-row",r.dataset.usn===usn));
+    const r=rows.find(x=>x.dataset.usn===usn); if(!r) return;
+    const u=document.getElementById("cursor-usn"), n=document.getElementById("cursor-name"), a=document.getElementById("alloc-usn");
+    if(u) u.textContent=usn; if(n) n.textContent=r.children[1].textContent; if(a) a.value=usn;
+    if(focus){ r.scrollIntoView({block:"center",behavior:"smooth"}); const i=r.querySelector("input.mk:not([readonly])"); if(i){i.focus();i.select();} }
+  }
+  function move(dir){ post({action:dir}).then(d=>{ if(d.cursor_usn) show(d.cursor_usn,true); }); }
+  const skip=document.getElementById("btn-skip"), prev=document.getElementById("btn-prev");
+  if(skip) skip.onclick=()=>move("next");
+  if(prev) prev.onclick=()=>move("prev");
+  // click a row to put the cursor there
+  rows.forEach(r=>r.addEventListener("click",e=>{ if(e.target.closest("button,select,form")) return; post({action:"set",usn:r.dataset.usn}).then(d=>{ if(d.cursor_usn) show(d.cursor_usn,false); }); }));
+  // Absent: zero the marks, save, server moves cursor to next USN
+  document.querySelectorAll("select.att").forEach(sel=>sel.addEventListener("change",()=>{
+    const row=sel.closest("tr"), ins=row.querySelectorAll("input.mk");
+    if(sel.value==="Absent"){ ins.forEach(i=>{i.value=0;i.readOnly=true;}); sel.form.requestSubmit(); }
+    else ins.forEach(i=>i.readOnly=false);
+  }));
+  // jump from redirect (#row-USN)
+  const h=location.hash;
+  if(h.startsWith("#row-")){ const u=h.slice(5); if(rows.some(r=>r.dataset.usn===u)) show(u,true); }
+  else if(cursor) show(cursor,false);
+  let lastPrograms={}, firstStateLoad=true;
+  const modal=document.getElementById("program-modal");
+  const closeModal=document.getElementById("modal-close"); if(closeModal) closeModal.onclick=()=>modal.style.display="none";
+  // live refresh: shows hardware-button allocations and cursor moves
+  if(!LOCKED) setInterval(()=>{
+    if(document.hidden) return;
+    fetch("{{ url_for('exam_state',exam_id=exam.id) }}").then(r=>r.json()).then(d=>{
+      if(!d.programs) return;
+      rows.forEach(r=>{ const p=d.programs[r.dataset.usn], c=r.querySelector(".prog-cell");
+        const q=(d.questions||{})[String(p)]||"";
+        c.replaceChildren(); if(p){ const badge=document.createElement('span'); badge.className='badge'; badge.textContent='P'+p; c.appendChild(badge); if(q){ const question=document.createElement('div'); question.className='muted prog-question'; question.textContent=q; c.appendChild(question); } } else { const waiting=document.createElement('span'); waiting.className='muted'; waiting.textContent='Waiting'; c.appendChild(waiting); }
+        if(!firstStateLoad && p && lastPrograms[r.dataset.usn]!==p){ document.getElementById("modal-program").textContent="PROGRAM "+p; document.getElementById("modal-usn").textContent=r.dataset.usn; document.getElementById("modal-question").textContent=q; modal.style.display="flex"; setTimeout(()=>{if(modal.style.display==="flex")modal.style.display="none";},18000); }
+        lastPrograms[r.dataset.usn]=p; });
+      if(d.cursor_usn && d.cursor_usn!==cursor) show(d.cursor_usn,false); firstStateLoad=false;
+      const f=document.querySelector("#alloc-form button"); if(f) f.disabled=!d.cursor_usn;
+    }).catch(()=>{});
+  },3000);
+});
+</script>{% endblock %}

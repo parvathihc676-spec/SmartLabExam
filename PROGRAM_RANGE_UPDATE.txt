@@ -1,0 +1,10 @@
+PROGRAM BANK / FACULTY RANGE UPDATE
+
+Admin can add any positive program number with its full question for the selected exam.
+Faculty's saved starting/ending program range determines eligibility.
+Allocation now only selects program numbers that have an admin-added question AND fall inside the faculty range.
+It no longer invents program numbers from the numeric range when the exam has no question bank entries.
+
+Example: Admin has added P1, P2, P5, P10, P18, P25. Faculty range P5-P18 means eligible programs are P5, P10, and P18 only.
+
+Python syntax checked. Flask runtime test could not be run here because Flask is not installed in this environment.

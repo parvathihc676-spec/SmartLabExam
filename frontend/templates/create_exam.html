@@ -1,0 +1,61 @@
+{% extends "base.html" %}{% block title %}Create Examination{% endblock %}
+{% block content %}
+<div class="heading"><div><h1>Create Examination</h1><p class="muted">Enter examination details, then add students by USN range or by uploading a file.</p></div></div>
+<form method="post" enctype="multipart/form-data" class="panel form-grid" id="createExamForm">
+  <div class="field wide"><label>Examination Title</label><input name="title" required placeholder="Example: Java Laboratory Examination"></div>
+  <div class="field"><label>Department</label><select name="department"><option>ISE</option><option>CSE</option><option>ECE</option><option>ME</option><option>CE</option></select></div>
+  <div class="field"><label>Academic Year</label><input name="academic_year" required value="2026-27"></div>
+  <div class="field"><label>Semester</label><select name="semester">{% for n in range(1,9) %}<option value="{{ n }}" {% if n==5 %}selected{% endif %}>{{ n }}th Semester</option>{% endfor %}</select></div>
+  <div class="field"><label>Batch</label><input name="batch" required placeholder="A"></div>
+  <div class="field"><label>Laboratory Subject</label><input name="subject" required placeholder="Java Technologies"></div>
+  <div class="field"><label>Examination Date</label><input type="date" name="exam_date" required></div>
+  <div class="field wide"><label>Assigned Faculty</label><select name="faculty_id" required>{% for f in faculty %}<option value="{{ f.id }}">{{ f.full_name }}</option>{% endfor %}</select>{% if not faculty %}<small>Create a faculty account first from Manage Faculty.</small>{% endif %}</div>
+
+  <div class="wide section-title"><h2>Add students to this examination</h2><p>Choose one method: enter the USN range manually, or upload a CSV/Excel class list.</p></div>
+  <div class="wide method-choices">
+    <label class="method-card"><input type="radio" name="student_method" value="manual" checked><span><strong>Manual entry</strong><small>Enter the Starting USN and Ending USN (inclusive); all USNs in between are added.</small></span></label>
+    <label class="method-card"><input type="radio" name="student_method" value="file"><span><strong>Upload CSV / Excel</strong><small>Upload a file with USN and Name columns; its USN range is used automatically.</small></span></label>
+  </div>
+  <div class="wide method-panel form-grid" id="manualPanel">
+    <div class="field"><label>Starting USN</label><input name="student_usn_start" id="usn_start" placeholder="4XX23IS001" style="text-transform:uppercase" autocomplete="off"></div>
+    <div class="field"><label>Ending USN</label><input name="student_usn_end" id="usn_end" placeholder="4XX23IS060" style="text-transform:uppercase" autocomplete="off"></div>
+    <div class="form-note wide">Example: Starting USN <strong>4XX23IS001</strong> and Ending USN <strong>4XX23IS060</strong> adds all 60 students, both endpoints included. Use the same format and zero-padded numbers.</div>
+    <div class="field wide"><label for="manual_students">Student names (optional)</label><textarea id="manual_students" name="manual_students" rows="5" placeholder="4XX23IS001, Student One&#10;4XX23IS002, Student Two"></textarea><small>Format: USN, Student Name — one per line. USNs without a name are saved with the USN as the name and can be edited later.</small></div>
+  </div>
+  <div class="wide method-panel form-grid" id="filePanel" hidden>
+    <div class="field wide"><label for="student_file">Choose student CSV or Excel file</label><input id="student_file" type="file" name="student_file" accept=".csv,.xlsx,.xlsm"><small>Required column: <strong>USN</strong>. Name is optional.</small><div><a class="secondary" href="{{ url_for('static',filename='student_upload_template.csv') }}" download>Download sample CSV template</a></div></div>
+    <div class="field"><label>Starting USN (Admin range)</label><input name="student_usn_start" id="file_usn_start" placeholder="Auto-detect from CSV" style="text-transform:uppercase" autocomplete="off"></div>
+    <div class="field"><label>Ending USN (Admin range)</label><input name="student_usn_end" id="file_usn_end" placeholder="Auto-detect from CSV" style="text-transform:uppercase" autocomplete="off"></div>
+    <div class="form-note wide">Leave both fields blank to use the first and last USN found in the CSV. You can enter a narrower range; every USN in that inclusive range will be generated and assigned to this examination.</div>
+  </div>
+  <div class="form-note wide">The department, semester and batch entered above will be assigned to the imported students. The program-number range is not set here; the assigned faculty sets it later.</div>
+  <div class="wide form-actions"><button class="primary" {% if not faculty %}disabled{% endif %}>Create Examination</button><a class="secondary" href="{{ url_for('exams') }}">Cancel</a></div>
+</form>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const form = document.getElementById('createExamForm');
+  const manualPanel = document.getElementById('manualPanel');
+  const filePanel = document.getElementById('filePanel');
+  const manual = document.getElementById('manual_students');
+  const file = document.getElementById('student_file');
+  const usnStart = document.getElementById('usn_start');
+  const usnEnd = document.getElementById('usn_end');
+  const fileUsnStart = document.getElementById('file_usn_start');
+  const fileUsnEnd = document.getElementById('file_usn_end');
+  function updateStudentMethod() {
+    const method = form.querySelector('input[name="student_method"]:checked').value;
+    const manualSelected = method === 'manual';
+    manualPanel.hidden = !manualSelected;
+    filePanel.hidden = manualSelected;
+    manual.disabled = !manualSelected;
+    usnStart.disabled = !manualSelected; usnEnd.disabled = !manualSelected;
+    usnStart.required = manualSelected; usnEnd.required = manualSelected;
+    fileUsnStart.disabled = manualSelected; fileUsnEnd.disabled = manualSelected;
+    file.disabled = manualSelected;
+    file.required = !manualSelected;
+  }
+  form.querySelectorAll('input[name="student_method"]').forEach(radio => radio.addEventListener('change', updateStudentMethod));
+  updateStudentMethod();
+});
+</script>
+{% endblock %}

@@ -1,0 +1,41 @@
+{% extends "base.html" %}{% block title %}Manage Students{% endblock %}
+{% block content %}
+<div class="heading"><div><h1>Manage Students</h1><p class="muted">Add students, import a class list, and register each RFID card UID.</p></div></div>
+
+<section class="panel">
+  <h2>Upload Student List</h2>
+  <p class="muted">Upload a .csv, .xlsx or .xlsm file. The first row must contain column headings.</p>
+  <form method="post" action="{{ url_for('import_students') }}" enctype="multipart/form-data" class="upload-row">
+    <input type="file" name="student_file" accept=".csv,.xlsx,.xlsm" required>
+    <button class="primary">Upload and Import Students</button>
+  </form>
+  <div class="form-note top-gap">
+    Required columns: <b>USN</b>, <b>Name</b>. Optional columns: <b>Department</b>, <b>Semester</b>, <b>Batch</b>.
+    If optional columns are missing or blank, defaults are ISE, 5 and A.
+    Duplicate USNs and incomplete rows are skipped.
+  </div>
+  <p class="top-gap"><a class="secondary" href="{{ url_for('static', filename='student_upload_template.csv') }}">Download sample CSV template</a></p>
+</section>
+
+<section class="panel">
+  <h2>Add One Student Manually</h2>
+  <form method="post" class="form-grid compact">
+    <div class="field"><label>USN</label><input name="usn" required placeholder="4XX23IS001"></div>
+    <div class="field"><label>Student Name</label><input name="name" required placeholder="Student full name"></div>
+    <div class="field"><label>Department</label><select name="department"><option>ISE</option><option>CSE</option><option>ECE</option><option>ME</option><option>CE</option></select></div>
+    <div class="field"><label>Semester</label><select name="semester">{% for n in range(1,9) %}<option value="{{ n }}" {% if n==5 %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></div>
+    <div class="field"><label>Batch</label><input name="batch" required value="A"></div>
+    <div class="field form-bottom"><button class="primary">＋ Add Student</button></div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Student Records ({{ students|length }})</h2>
+  <div class="table-wrap"><table><tr><th>USN</th><th>Name</th><th>Department</th><th>Semester</th><th>Batch</th><th>RFID UID / Link Card</th><th>Action</th></tr>
+  {% for s in students %}<tr><td>{{ s.usn }}</td><td>{{ s.name }}</td><td>{{ s.department }}</td><td>{{ s.semester }}</td><td>{{ s.batch }}</td><td>
+  {% if s.rfid_uid %}<span class="badge">Linked: {{ s.rfid_uid }}</span>{% else %}<span class="muted">Not linked</span>{% endif %}
+  <form method="post" action="{{ url_for('link_student_rfid_form') }}" class="inline top-gap"><input type="hidden" name="usn" value="{{ s.usn }}"><input name="uid" placeholder="Enter scanned UID" required style="max-width:150px"><button class="tiny">Link UID</button></form>
+  </td><td><form method="post" action="{{ url_for('delete_student',student_id=s.id) }}" onsubmit="return confirm('Delete this student?')"><button class="tiny danger">Delete</button></form></td></tr>
+  {% else %}<tr><td colspan="7" class="empty">No students added yet.</td></tr>{% endfor %}</table></div>
+</section>
+{% endblock %}

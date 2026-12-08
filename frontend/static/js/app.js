@@ -1,0 +1,2 @@
+// SmartLabExam frontend helper scripts. Template-specific scripts remain inline.
+document.addEventListener('DOMContentLoaded',()=>{document.querySelectorAll('[data-uppercase]').forEach(el=>el.addEventListener('input',()=>el.value=el.value.toUpperCase()));});
