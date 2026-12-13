@@ -55,6 +55,24 @@ The ESP32 firmware does not contain a fixed Exam ID. When faculty opens an exam 
 
 Update the ESP32 `SERVER_BASE` if the laptop's Wi-Fi IPv4 address changes. Laptop and ESP32 must be on a network that permits local-device communication.
 
+## Deployment database persistence
+
+The default SQLite database is `backend/data/smartlab.db`, which is suitable for local use. Many cloud hosts use temporary instance storage, so this database can be reset when an instance restarts or a new deployment is released. To retain data, attach a persistent disk/volume in your hosting provider and set the environment variable `SMARTLAB_DATABASE` to the full path of a SQLite file on that mounted volume (for example, `/var/data/smartlab.db` when the volume is mounted at `/var/data`). The app creates the database and its parent directory if needed. Keep the mount path and environment variable stable across deployments. Do not point SQLite at a read-only directory or a shared network filesystem.
+
+If data has already disappeared after a restart, the old database may not be recoverable from the host. If the host still has the old database file, copy it to the persistent volume before switching the app to that path.
+
+### Render setup
+
+For Render, use build command `pip install -r backend/requirements.txt` and start command `gunicorn run:app`. Add a persistent disk to the web service with mount path `/var/data`, then add the environment variable `SMARTLAB_DATABASE=/var/data/smartlab.db`. Render's filesystem outside the mounted disk is ephemeral; persistent disks require a paid web service and support one service instance. If the service currently has data in its old ephemeral `backend/data/smartlab.db`, copy that file to `/var/data/smartlab.db` before switching over if it is still accessible.
+
+### Free Render + PostgreSQL setup
+
+For a no-cost hobby deployment, keep the Flask app on Render's Free web service and store its database in a separate PostgreSQL service. Render Free web services lose local files and can sleep while idle. Render Free Postgres expires 30 days after creation, so use an external provider whose free database plan has persistent storage, such as Neon. Create a PostgreSQL project there and copy its pooled connection URL into the Render service's `DATABASE_URL` environment variable. Keep this URL private. The app then creates its tables in PostgreSQL when it starts. Neon Free currently includes 1 GB per project and 100 CU-hours per month; compute pauses after five idle minutes. Free plans do not guarantee that data can never be lost, so export a backup regularly and keep it somewhere separate from the app and database.
+
+Build command: `pip install -r backend/requirements.txt`
+
+Start command: `gunicorn run:app`
+
 ## Updated exam-specific program questions
 - Admin: Examinations → **Manage Programs & Questions** for an exam. Add/edit/delete program numbers and their full question text.
 - Program question lists are exam-specific and are not shared across examinations.
