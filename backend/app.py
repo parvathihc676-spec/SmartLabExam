@@ -1,7 +1,9 @@
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, Response
 from werkzeug.security import generate_password_hash, check_password_hash
 import sqlite3, os, csv, io, random, secrets
+import re
 from datetime import datetime
+from backend.database import PostgresConnection, INTEGRITY_ERRORS
 
 BASE_DIR=os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR=os.path.dirname(BASE_DIR)
@@ -9,13 +11,20 @@ FRONTEND_DIR=os.path.join(PROJECT_DIR,'frontend')
 app=Flask(__name__, template_folder=os.path.join(FRONTEND_DIR,'templates'), static_folder=os.path.join(FRONTEND_DIR,'static'))
 app.secret_key=os.environ.get('SMARTLAB_SECRET','change-this-secret-key')
 DATA_DIR=os.path.join(BASE_DIR,'data')
-os.makedirs(DATA_DIR, exist_ok=True)
-DB=os.path.join(DATA_DIR,'smartlab.db')
+# On deployment, point SMARTLAB_DATABASE at a file on the host's persistent disk
+# (for example, /var/data/smartlab.db on Render). The bundled data directory is
+# convenient locally, but is often ephemeral on cloud application instances.
+DB=os.path.abspath(os.environ.get('SMARTLAB_DATABASE',os.path.join(DATA_DIR,'smartlab.db')))
+os.makedirs(os.path.dirname(DB), exist_ok=True)
+DATABASE_URL=os.environ.get('DATABASE_URL')
+ALL_INTEGRITY_ERRORS=(sqlite3.IntegrityError,)+INTEGRITY_ERRORS
+ALL_INPUT_ERRORS=(ValueError,)+ALL_INTEGRITY_ERRORS
 def db():
+ if DATABASE_URL: return PostgresConnection(DATABASE_URL)
  c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
 def init_db():
  with db() as c:
-  c.executescript('''CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE,password TEXT,full_name TEXT,role TEXT);
+  schema='''CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE,password TEXT,full_name TEXT,role TEXT);
   CREATE TABLE IF NOT EXISTS students(id INTEGER PRIMARY KEY,usn TEXT UNIQUE,name TEXT,department TEXT DEFAULT 'ISE',semester INTEGER DEFAULT 5,batch TEXT DEFAULT 'A',rfid_uid TEXT UNIQUE);
   CREATE TABLE IF NOT EXISTS exams(id INTEGER PRIMARY KEY,title TEXT,department TEXT,academic_year TEXT,semester INTEGER,batch TEXT,subject TEXT,exam_date TEXT,faculty_id INTEGER,student_usn_start TEXT,student_usn_end TEXT,program_start INTEGER DEFAULT 0,program_end INTEGER DEFAULT 0,status TEXT DEFAULT 'Ongoing',submitted_at TEXT);
   CREATE TABLE IF NOT EXISTS exam_students(id INTEGER PRIMARY KEY,exam_id INTEGER,usn TEXT,program_number INTEGER,viva INTEGER DEFAULT 0,writeup INTEGER DEFAULT 0,execution INTEGER DEFAULT 0,record_marks INTEGER DEFAULT 0,attendance TEXT DEFAULT 'Present',writeup_locked INTEGER DEFAULT 0,UNIQUE(exam_id,usn));
@@ -24,7 +33,12 @@ def init_db():
   CREATE TABLE IF NOT EXISTS exam_programs(id INTEGER PRIMARY KEY,exam_id INTEGER NOT NULL,program_number INTEGER NOT NULL,question TEXT NOT NULL DEFAULT '',UNIQUE(exam_id,program_number));
   CREATE TABLE IF NOT EXISTS program_cycle_state(exam_id INTEGER PRIMARY KEY,cycle INTEGER DEFAULT 1);
   CREATE TABLE IF NOT EXISTS program_cycle_used(exam_id INTEGER,cycle INTEGER,program_number INTEGER,PRIMARY KEY(exam_id,cycle,program_number));
-  CREATE TABLE IF NOT EXISTS pending_reallocations(exam_id INTEGER,usn TEXT,old_program INTEGER,requested_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(exam_id,usn));''')
+  CREATE TABLE IF NOT EXISTS program_cycle_order(exam_id INTEGER NOT NULL,cycle INTEGER NOT NULL,position INTEGER NOT NULL,program_number INTEGER NOT NULL,PRIMARY KEY(exam_id,cycle,position),UNIQUE(exam_id,cycle,program_number));
+  CREATE TABLE IF NOT EXISTS program_cycle_state_v2(exam_id INTEGER PRIMARY KEY,cycle INTEGER NOT NULL DEFAULT 1,position INTEGER NOT NULL DEFAULT 0,last_program INTEGER);
+  CREATE TABLE IF NOT EXISTS pending_reallocations(exam_id INTEGER,usn TEXT,old_program INTEGER,requested_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(exam_id,usn));'''
+  if DATABASE_URL:
+   schema=re.sub(r'\bid INTEGER PRIMARY KEY\b','id SERIAL PRIMARY KEY',schema)
+  c.executescript(schema)
   if not c.execute('SELECT id FROM users WHERE username=?',('admin',)).fetchone(): c.execute('INSERT INTO users(username,password,full_name,role) VALUES(?,?,?,?)',('admin',generate_password_hash('admin123'),'Administrator','admin'))
   if not c.execute('SELECT id FROM users WHERE username=?',('faculty',)).fetchone(): c.execute('INSERT INTO users(username,password,full_name,role) VALUES(?,?,?,?)',('faculty',generate_password_hash('faculty123'),'Demo Faculty','faculty'))
 init_db()
@@ -59,40 +73,78 @@ def program_question(c,eid,program):
  if program is None: return ''
  row=c.execute('SELECT question FROM exam_programs WHERE exam_id=? AND program_number=?',(eid,program)).fetchone()
  return row['question'] if row else ''
-def random_unused(c,eid,exclude_program=None):
+def fisher_yates_shuffle(items):
+ # Fisher-Yates / Knuth shuffle using a cryptographically secure RNG.
+ items=list(items)
+ for i in range(len(items)-1, 0, -1):
+  j=secrets.randbelow(i+1)
+  items[i],items[j]=items[j],items[i]
+ return items
+
+def _load_or_create_cycle(c,eid,options,exclude_program=None):
+ state=c.execute('SELECT cycle,position,last_program FROM program_cycle_state_v2 WHERE exam_id=?',(eid,)).fetchone()
+ if state is None:
+  cycle,position=1,0
+  previous=c.execute('SELECT program_number FROM exam_students WHERE exam_id=? AND program_number IS NOT NULL ORDER BY id DESC LIMIT 1',(eid,)).fetchone()
+  last_program=previous['program_number'] if previous else None
+  c.execute('INSERT INTO program_cycle_state_v2(exam_id,cycle,position,last_program) VALUES(?,?,?,?)',(eid,cycle,position,last_program))
+ else:
+  cycle,position,last_program=int(state['cycle']),int(state['position']),state['last_program']
+
+ order=c.execute('SELECT program_number FROM program_cycle_order WHERE exam_id=? AND cycle=? ORDER BY position',(eid,cycle)).fetchall()
+ if not order:
+  shuffled=fisher_yates_shuffle(options)
+  # Prevent the first item of a new cycle matching the last allocation
+  # of the previous cycle. Swapping preserves the shuffled set.
+  if len(shuffled)>1 and last_program is not None and shuffled[0]==last_program:
+   swap_index=1
+   shuffled[0],shuffled[swap_index]=shuffled[swap_index],shuffled[0]
+  c.executemany('INSERT INTO program_cycle_order(exam_id,cycle,position,program_number) VALUES(?,?,?,?)',[(eid,cycle,i,p) for i,p in enumerate(shuffled)])
+  order=[{'program_number':p} for p in shuffled]
+ return cycle,position,last_program,[int(r['program_number']) for r in order]
+
+def _next_fisher_yates_program(c,eid,exclude_program=None):
  options=exam_program_options(c,eid)
- if not options: return None
- eligible=[p for p in options if p != exclude_program]
- if not eligible: return None
- c.execute('INSERT OR IGNORE INTO program_cycle_state(exam_id,cycle) VALUES(?,1)',(eid,))
- cycle=int(c.execute('SELECT cycle FROM program_cycle_state WHERE exam_id=?',(eid,)).fetchone()['cycle'])
- used={r['program_number'] for r in c.execute('SELECT program_number FROM program_cycle_used WHERE exam_id=? AND cycle=?',(eid,cycle)).fetchall()}
- available=[p for p in eligible if p not in used]
- if not available:
-  cycle+=1
-  c.execute('UPDATE program_cycle_state SET cycle=? WHERE exam_id=?',(cycle,eid))
-  available=eligible[:]
- prog=secrets.choice(available)
- c.execute('INSERT OR IGNORE INTO program_cycle_used(exam_id,cycle,program_number) VALUES(?,?,?)',(eid,cycle,prog))
+ if not options:
+  return None,'No eligible program questions exist in the selected range.'
+ if len(options)==1 and exclude_program==options[0]:
+  return None,'Cannot change to a different program because only one program is available.'
+
+ # A skipped excluded program is consumed from the current shuffled cycle;
+ # it is not assigned. This is used for faculty-requested reallocations.
+ for _ in range(len(options)+1):
+  cycle,position,last_program,sequence=_load_or_create_cycle(c,eid,options,exclude_program)
+  if position>=len(sequence):
+   cycle+=1
+   position=0
+   shuffled=fisher_yates_shuffle(options)
+   if len(shuffled)>1 and last_program is not None and shuffled[0]==last_program:
+    shuffled[0],shuffled[1]=shuffled[1],shuffled[0]
+   c.execute('DELETE FROM program_cycle_order WHERE exam_id=? AND cycle=?',(eid,cycle))
+   c.executemany('INSERT INTO program_cycle_order(exam_id,cycle,position,program_number) VALUES(?,?,?,?)',[(eid,cycle,i,p) for i,p in enumerate(shuffled)])
+   sequence=shuffled
+  prog=sequence[position]
+  position+=1
+  c.execute('UPDATE program_cycle_state_v2 SET cycle=?,position=? WHERE exam_id=?',(cycle,position,eid))
+  if prog==exclude_program:
+   continue
+  c.execute('UPDATE program_cycle_state_v2 SET last_program=? WHERE exam_id=?',(prog,eid))
+  return prog,None
+ return None,'Unable to find an eligible program. Please try again.'
+
+def random_unused(c,eid,exclude_program=None):
+ # Kept for compatibility with any existing callers.
+ prog,_err=_next_fisher_yates_program(c,eid,exclude_program)
  return prog
+
 def assign_program(c,eid,usn,exclude_program=None):
  row=c.execute('SELECT program_number FROM exam_students WHERE exam_id=? AND usn=?',(eid,usn)).fetchone()
- if not row: return None,'Student was not found in this examination.'
+ if not row:
+  return None,'Student was not found in this examination.'
  excluded=exclude_program if exclude_program is not None else row['program_number']
- options=exam_program_options(c,eid)
- candidates=[p for p in options if p != excluded]
- if not candidates:
-  return None,'Cannot allocate a different program: no alternative program exists in the selected range.'
- c.execute('INSERT OR IGNORE INTO program_cycle_state(exam_id,cycle) VALUES(?,1)',(eid,))
- cycle=int(c.execute('SELECT cycle FROM program_cycle_state WHERE exam_id=?',(eid,)).fetchone()['cycle'])
- used={r['program_number'] for r in c.execute('SELECT program_number FROM program_cycle_used WHERE exam_id=? AND cycle=?',(eid,cycle)).fetchall()}
- available=[p for p in candidates if p not in used]
- if not available:
-  cycle+=1
-  c.execute('UPDATE program_cycle_state SET cycle=? WHERE exam_id=?',(cycle,eid))
-  available=candidates[:]
- prog=secrets.choice(available)
- c.execute('INSERT OR IGNORE INTO program_cycle_used(exam_id,cycle,program_number) VALUES(?,?,?)',(eid,cycle,prog))
+ prog,err=_next_fisher_yates_program(c,eid,excluded)
+ if prog is None:
+  return None,err
  c.execute('UPDATE exam_students SET program_number=?,writeup=0 WHERE exam_id=? AND usn=?',(prog,eid,usn))
  return prog,None
 def next_cursor(c,eid,usn):
@@ -124,8 +176,8 @@ def admin_dashboard():
 def faculty_dashboard():
  if not role_required('faculty'): return redirect(url_for('index'))
  with db() as c:
-  ongoing=c.execute('SELECT e.*,u.full_name faculty_name FROM exams e LEFT JOIN users u ON u.id=e.faculty_id WHERE e.faculty_id=? AND status="Ongoing" ORDER BY id DESC',(session['user_id'],)).fetchall()
-  completed=c.execute('SELECT e.*,u.full_name faculty_name FROM exams e LEFT JOIN users u ON u.id=e.faculty_id WHERE e.faculty_id=? AND status="Completed" ORDER BY id DESC',(session['user_id'],)).fetchall()
+  ongoing=c.execute('SELECT e.*,u.full_name faculty_name FROM exams e LEFT JOIN users u ON u.id=e.faculty_id WHERE e.faculty_id=? AND status="Ongoing" ORDER BY e.id DESC',(session['user_id'],)).fetchall()
+  completed=c.execute('SELECT e.*,u.full_name faculty_name FROM exams e LEFT JOIN users u ON u.id=e.faculty_id WHERE e.faculty_id=? AND status="Completed" ORDER BY e.id DESC',(session['user_id'],)).fetchall()
  return render_template('faculty_dashboard.html',ongoing=ongoing,completed=completed)
 @app.route('/exams')
 def exams():
@@ -140,8 +192,10 @@ def create_exam():
   f=request.form; title=f.get('title','').strip(); subject=f.get('subject','').strip(); fac=f.get('faculty_id')
   if not title or not subject or not fac: flash('Complete required exam fields.','error'); return redirect(url_for('create_exam'))
   with db() as c:
-   cur=c.execute('INSERT INTO exams(title,department,academic_year,semester,batch,subject,exam_date,faculty_id,student_usn_start,student_usn_end) VALUES(?,?,?,?,?,?,?,?,?,?)',(title,f.get('department','ISE'),f.get('academic_year'),int(f.get('semester',5)),f.get('batch','A'),subject,f.get('exam_date'),int(fac),f.get('student_usn_start','').upper(),f.get('student_usn_end','').upper()))
-   eid=cur.lastrowid
+   insert_exam='INSERT INTO exams(title,department,academic_year,semester,batch,subject,exam_date,faculty_id,student_usn_start,student_usn_end) VALUES(?,?,?,?,?,?,?,?,?,?)'
+   if DATABASE_URL: insert_exam += ' RETURNING id'
+   cur=c.execute(insert_exam,(title,f.get('department','ISE'),f.get('academic_year'),int(f.get('semester',5)),f.get('batch','A'),subject,f.get('exam_date'),int(fac),f.get('student_usn_start','').upper(),f.get('student_usn_end','').upper()))
+   eid=cur.fetchone()['id'] if DATABASE_URL else cur.lastrowid
    names={}
    for line in f.get('manual_students','').splitlines():
     parts=[p.strip() for p in line.split(',',1)]
@@ -191,7 +245,7 @@ def link_student_rfid_form():
    cur=c.execute('UPDATE students SET rfid_uid=? WHERE usn=?',(uid,usn))
    if cur.rowcount==0: flash('Student USN not found.','error')
    else: flash('RFID UID linked to '+usn+'.','success')
-  except sqlite3.IntegrityError: flash('This RFID UID is already linked to another student.','error')
+  except ALL_INTEGRITY_ERRORS: flash('This RFID UID is already linked to another student.','error')
  return redirect(url_for('students'))
 @app.route('/admin/students/delete/<int:student_id>',methods=['POST'])
 def delete_student(student_id):
@@ -206,7 +260,7 @@ def manage_faculty():
   try:
    with db() as c: c.execute('INSERT INTO users(username,password,full_name,role) VALUES(?,?,?,?)',(f.get('username'),generate_password_hash(f.get('password')),f.get('full_name'),'faculty'))
    flash('Faculty account created.','success')
-  except sqlite3.IntegrityError: flash('Username already exists.','error')
+  except ALL_INTEGRITY_ERRORS: flash('Username already exists.','error')
   return redirect(url_for('manage_faculty'))
  with db() as c: faculty=c.execute("SELECT * FROM users WHERE role='faculty'").fetchall()
  return render_template('faculty_manage.html',faculty=faculty)
@@ -258,6 +312,8 @@ def set_program_range(exam_id):
    if start>=1 and end>=start:
     c.execute('UPDATE exams SET program_start=?,program_end=? WHERE id=?',(start,end,exam_id))
     c.execute('DELETE FROM program_cycle_used WHERE exam_id=?',(exam_id,))
+    c.execute('DELETE FROM program_cycle_order WHERE exam_id=?',(exam_id,))
+    c.execute('DELETE FROM program_cycle_state_v2 WHERE exam_id=?',(exam_id,))
     c.execute('INSERT OR REPLACE INTO program_cycle_state(exam_id,cycle) VALUES(?,1)',(exam_id,))
     in_range=c.execute('SELECT COUNT(*) FROM exam_programs WHERE exam_id=? AND program_number BETWEEN ? AND ?',(exam_id,start,end)).fetchone()[0]
     if in_range: flash(f'Range P{start}–P{end} saved. {in_range} program question(s) are eligible.','success')
@@ -363,9 +419,9 @@ def manage_exam_programs(exam_id):
     else:
      if edit_id: c.execute('UPDATE exam_programs SET program_number=?,question=? WHERE id=? AND exam_id=?',(pn,question,int(edit_id),exam_id))
      else: c.execute('INSERT INTO exam_programs(exam_id,program_number,question) VALUES(?,?,?) ON CONFLICT(exam_id,program_number) DO UPDATE SET question=excluded.question',(exam_id,pn,question))
-     c.execute('DELETE FROM program_cycle_used WHERE exam_id=?',(exam_id,)); c.execute('INSERT OR REPLACE INTO program_cycle_state(exam_id,cycle) VALUES(?,1)',(exam_id,))
+     c.execute('DELETE FROM program_cycle_used WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_order WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_state_v2 WHERE exam_id=?',(exam_id,)); c.execute('INSERT OR REPLACE INTO program_cycle_state(exam_id,cycle) VALUES(?,1)',(exam_id,))
      flash(f'Program P{pn} saved for {e["title"]}.','success')
-   except (ValueError,sqlite3.IntegrityError): flash('Invalid program number.','error')
+   except ALL_INPUT_ERRORS: flash('Invalid program number.','error')
    return redirect(url_for('manage_exam_programs',exam_id=exam_id))
   programs=c.execute('SELECT * FROM exam_programs WHERE exam_id=? ORDER BY program_number',(exam_id,)).fetchall()
   edit_id=request.args.get('edit',type=int); edit_program=c.execute('SELECT * FROM exam_programs WHERE exam_id=? AND id=?',(exam_id,edit_id)).fetchone() if edit_id else None
@@ -374,13 +430,13 @@ def manage_exam_programs(exam_id):
 def delete_exam_program(exam_id,program_id):
  if not role_required('admin'): return redirect(url_for('index'))
  with db() as c:
-  c.execute('DELETE FROM exam_programs WHERE id=? AND exam_id=?',(program_id,exam_id)); c.execute('DELETE FROM program_cycle_used WHERE exam_id=?',(exam_id,)); c.execute('INSERT OR REPLACE INTO program_cycle_state(exam_id,cycle) VALUES(?,1)',(exam_id,))
+  c.execute('DELETE FROM exam_programs WHERE id=? AND exam_id=?',(program_id,exam_id)); c.execute('DELETE FROM program_cycle_used WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_order WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_state_v2 WHERE exam_id=?',(exam_id,)); c.execute('INSERT OR REPLACE INTO program_cycle_state(exam_id,cycle) VALUES(?,1)',(exam_id,))
  flash('Program question deleted from this exam.','success')
  return redirect(url_for('manage_exam_programs',exam_id=exam_id))
 @app.route('/exam/<int:exam_id>/delete',methods=['POST'])
 def delete_exam(exam_id):
  if not role_required('admin'): return redirect(url_for('index'))
- with db() as c: c.execute('DELETE FROM exam_students WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM cursors WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM exam_programs WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_used WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_state WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM exams WHERE id=?',(exam_id,))
+ with db() as c: c.execute('DELETE FROM exam_students WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM cursors WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM exam_programs WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_used WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_order WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_state_v2 WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM program_cycle_state WHERE exam_id=?',(exam_id,)); c.execute('DELETE FROM exams WHERE id=?',(exam_id,))
  flash('Exam deleted.','success'); return redirect(url_for('exams'))
 @app.route('/change-password',methods=['GET','POST'])
 def change_password():
@@ -421,7 +477,7 @@ def link_rfid():
  if not usn or not uid: return jsonify(success=False,error='usn and uid required'),400
  with db() as c:
   try: c.execute('UPDATE students SET rfid_uid=? WHERE usn=?',(uid,usn))
-  except sqlite3.IntegrityError: return jsonify(success=False,error='UID already linked'),409
+  except ALL_INTEGRITY_ERRORS: return jsonify(success=False,error='UID already linked'),409
  return jsonify(success=True,usn=usn,uid=uid)
 # ESP32 button request: exam_id and optionally USN. If no USN, cursor USN is allocated.
 @app.route('/api/hardware/allocate',methods=['POST'])
