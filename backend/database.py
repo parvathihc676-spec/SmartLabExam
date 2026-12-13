@@ -2,6 +2,7 @@
 import re
 
 import psycopg
+from psycopg.rows import tuple_row
 
 
 class HybridRow(dict):
@@ -18,6 +19,10 @@ class HybridRow(dict):
 
 
 def hybrid_row(cursor):
+    # PostgreSQL commands such as CREATE TABLE and INSERT have no result
+    # columns. Preserve psycopg's normal tuple handling for those commands.
+    if cursor.description is None:
+        return tuple_row(cursor)
     columns = [column.name for column in cursor.description]
     return lambda values: HybridRow(columns, values)
 
