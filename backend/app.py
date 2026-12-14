@@ -46,21 +46,19 @@ def login_required(): return bool(session.get('user_id'))
 def role_required(role): return login_required() and session.get('role')==role
 def exam_students(c,exam_id): return c.execute('SELECT es.*,s.name FROM exam_students es LEFT JOIN students s ON s.usn=es.usn WHERE exam_id=? ORDER BY usn',(exam_id,)).fetchall()
 def get_cursor(c,eid):
- rows=exam_students(c,eid); cur=c.execute('SELECT cursor_usn FROM cursors WHERE exam_id=?',(eid,)).fetchone()
- if not cur and rows:
-  c.execute('INSERT OR REPLACE INTO cursors VALUES(?,?)',(eid,rows[0]['usn'])); return rows[0]['usn']
- return cur['cursor_usn'] if cur else None
+ cur=c.execute('SELECT cursor_usn FROM cursors WHERE exam_id=?',(eid,)).fetchone()
+ if cur: return cur['cursor_usn']
+ first=c.execute('SELECT usn FROM exam_students WHERE exam_id=? ORDER BY usn LIMIT 1',(eid,)).fetchone()
+ if not first: return None
+ c.execute('INSERT OR REPLACE INTO cursors VALUES(?,?)',(eid,first['usn']))
+ return first['usn']
 def set_cursor(c,eid,usn): c.execute('INSERT OR REPLACE INTO cursors VALUES(?,?)',(eid,usn))
 def next_unallocated_usn(c,eid,preferred=None):
- rows=exam_students(c,eid)
- if not rows: return None
- usns=[r['usn'] for r in rows]
- start=usns.index(preferred) if preferred in usns else 0
- for offset in range(len(usns)):
-  usn=usns[(start+offset)%len(usns)]
-  row=next((r for r in rows if r['usn']==usn),None)
-  if row and not row['program_number']: return usn
- return None
+ row=c.execute('''SELECT usn FROM exam_students
+  WHERE exam_id=? AND COALESCE(program_number,0)=0
+  ORDER BY CASE WHEN ? IS NULL OR usn>=? THEN 0 ELSE 1 END, usn
+  LIMIT 1''',(eid,preferred,preferred)).fetchone()
+ return row['usn'] if row else None
 def get_exam(c,eid): return c.execute('SELECT e.*,u.full_name faculty_name FROM exams e LEFT JOIN users u ON u.id=e.faculty_id WHERE e.id=?',(eid,)).fetchone()
 def exam_program_options(c,eid):
  e=get_exam(c,eid)
@@ -148,9 +146,11 @@ def assign_program(c,eid,usn,exclude_program=None):
  c.execute('UPDATE exam_students SET program_number=?,writeup=0 WHERE exam_id=? AND usn=?',(prog,eid,usn))
  return prog,None
 def next_cursor(c,eid,usn):
- rows=exam_students(c,eid); usns=[r['usn'] for r in rows]
- if usn not in usns: return usns[0] if usns else None
- idx=usns.index(usn); return usns[(idx+1)%len(usns)] if usns else None
+ row=c.execute('SELECT usn FROM exam_students WHERE exam_id=? AND usn>? ORDER BY usn LIMIT 1',(eid,usn)).fetchone()
+ if row: return row['usn']
+ first=c.execute('SELECT usn FROM exam_students WHERE exam_id=? ORDER BY usn LIMIT 1',(eid,)).fetchone()
+ return first['usn'] if first else None
+
 @app.route('/')
 def index():
  if not login_required(): return redirect(url_for('login'))
@@ -339,7 +339,14 @@ def exam_state(exam_id):
  with db() as c:
   e=get_exam(c,exam_id)
   if not e or e['faculty_id']!=session['user_id']: return jsonify(error='forbidden'),403
-  rows=exam_students(c,exam_id); programs={r['usn']:r['program_number'] for r in rows}; questions={str(r['program_number']):program_question(c,exam_id,r['program_number']) for r in rows if r['program_number']}; cur=get_cursor(c,exam_id)
+  rows=exam_students(c,exam_id); programs={r['usn']:r['program_number'] for r in rows}
+  program_numbers=sorted({int(p) for p in programs.values() if p})
+  questions={}
+  if program_numbers:
+   placeholders=','.join('?' for _ in program_numbers)
+   question_rows=c.execute(f'SELECT program_number,question FROM exam_programs WHERE exam_id=? AND program_number IN ({placeholders})',(exam_id,*program_numbers)).fetchall()
+   questions={str(r['program_number']):r['question'] for r in question_rows}
+  cur=get_cursor(c,exam_id)
  return jsonify(programs=programs,questions=questions,cursor_usn=cur)
 @app.route('/exam/<int:exam_id>/marks',methods=['POST'])
 def save_marks(exam_id):
