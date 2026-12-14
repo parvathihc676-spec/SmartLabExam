@@ -16,7 +16,7 @@
 // ---- Wi-Fi/server settings ----
 const char* WIFI_SSID = "YOUR_2_4_GHZ_WIFI_NAME";
 const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* SERVER_BASE = "http://YOUR_LAPTOP_IPV4:5000"; // laptop LAN IPv4, never localhost
+const char* SERVER_BASE = "https://smartlabexam-singapore.onrender.com"; // deployed Render service
 // Exam ID is fetched dynamically; do not hardcode it.
 int examId = -1;
 String activeExamName = "No active exam";
