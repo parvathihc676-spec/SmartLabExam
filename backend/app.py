@@ -54,10 +54,15 @@ def get_cursor(c,eid):
  return first['usn']
 def set_cursor(c,eid,usn): c.execute('INSERT OR REPLACE INTO cursors VALUES(?,?)',(eid,usn))
 def next_unallocated_usn(c,eid,preferred=None):
- row=c.execute('''SELECT usn FROM exam_students
-  WHERE exam_id=? AND COALESCE(program_number,0)=0
-  ORDER BY CASE WHEN ? IS NULL OR usn>=? THEN 0 ELSE 1 END, usn
-  LIMIT 1''',(eid,preferred,preferred)).fetchone()
+ if preferred is None:
+  row=c.execute('''SELECT usn FROM exam_students
+   WHERE exam_id=? AND COALESCE(program_number,0)=0
+   ORDER BY usn LIMIT 1''',(eid,)).fetchone()
+ else:
+  row=c.execute('''SELECT usn FROM exam_students
+   WHERE exam_id=? AND COALESCE(program_number,0)=0
+   ORDER BY CASE WHEN usn>=? THEN 0 ELSE 1 END, usn
+   LIMIT 1''',(eid,preferred)).fetchone()
  return row['usn'] if row else None
 def get_exam(c,eid): return c.execute('SELECT e.*,u.full_name faculty_name FROM exams e LEFT JOIN users u ON u.id=e.faculty_id WHERE e.id=?',(eid,)).fetchone()
 def exam_program_options(c,eid):
